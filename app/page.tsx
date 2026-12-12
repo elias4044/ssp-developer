@@ -7,12 +7,14 @@ import {
   GitBranch,
   GitFork,
 } from "lucide-react";
-import { getDocsIndex, repositoryUrl } from "@/lib/docs";
+import { requireDocsIndex, repositoryUrl } from "@/lib/docs";
 import { DocSearch } from "@/components/DocSearch";
 import { SourceTools } from "@/components/SourceTools";
 
+export const revalidate = 86400;
+
 export default async function HomePage() {
-  const index = await getDocsIndex();
+  const index = await requireDocsIndex();
   return (
     <main id="main-content">
       <section className="hero frame">

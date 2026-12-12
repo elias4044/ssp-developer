@@ -19,8 +19,8 @@ import {
   docHref,
   docsSourceUrl,
   getDocContent,
-  getDocsIndex,
-  getHeadings,
+  requireDocsIndex,
+  parseDocument,
   repositoryUrl,
   stripFrontmatter,
 } from "@/lib/docs";
@@ -35,11 +35,11 @@ const legacySlugs = new Set([
 
 export const dynamic = "force-static";
 export const dynamicParams = true;
-// Refresh rendered pages more often than the shared five-minute source snapshot.
-export const revalidate = 60;
+// A signed push expires the snapshot sooner.
+export const revalidate = 86400;
 
 export async function generateStaticParams() {
-  const index = await getDocsIndex();
+  const index = await requireDocsIndex();
   const slugs = new Set([
     ...legacySlugs,
     ...index.entries.map((entry) => entry.slug),
@@ -63,7 +63,7 @@ export async function generateStaticParams() {
 
 export async function generateMetadata({ params }: PageProps) {
   const { slug } = await params;
-  const index = await getDocsIndex();
+  const index = await requireDocsIndex();
   const selected = index.entries.find(
     (entry) => entry.slug === slug?.join("/"),
   );
@@ -80,7 +80,7 @@ export async function generateMetadata({ params }: PageProps) {
 
 export default async function DocsPage({ params }: PageProps) {
   const { slug } = await params;
-  const index = await getDocsIndex();
+  const index = await requireDocsIndex();
   const selected = index.entries.find(
     (entry) => entry.slug === slug?.join("/"),
   );
@@ -91,16 +91,17 @@ export default async function DocsPage({ params }: PageProps) {
     slug &&
     !selected &&
     !catalog &&
-    index.status !== "unavailable" &&
     !legacySlugs.has(slug.join("/"))
   )
     notFound();
   const rawContent =
     selected && index.revision
-      ? await getDocContent(selected.path, index.revision)
+      ? await getDocContent(selected.path, index.revision, index.blobs?.[selected.path])
       : null;
-  const content = rawContent === null ? null : stripFrontmatter(rawContent);
-  const headings = content ? getHeadings(content) : [];
+  if (selected && rawContent === null) throw new Error("Document unavailable");
+  const content = stripFrontmatter(rawContent ?? "");
+  const parsed = selected ? parseDocument(content) : null;
+  const headings = parsed?.headings ?? [];
   const documentNavigation = (
     <DocNavigation entries={index.entries} selectedSlug={selected?.slug} />
   );
@@ -139,7 +140,7 @@ export default async function DocsPage({ params }: PageProps) {
           </aside>
         )}
         <div className="docs-main">
-          <DocsUpdates revision={index.revision} checkedAt={index.checkedAt} />
+          <DocsUpdates key={index.revision} revision={index.revision} checkedAt={index.checkedAt} />
           <div className="docs-breadcrumb">
             <Link href="/">Developer</Link>
             <ChevronRight size={14} />
@@ -165,7 +166,7 @@ export default async function DocsPage({ params }: PageProps) {
               </>
             )}
           </div>
-          {!selected ? (
+          {!selected || !parsed ? (
             <>
               {catalog ? (
                 <>
@@ -201,20 +202,6 @@ export default async function DocsPage({ params }: PageProps) {
                 </p>
               )}
             </>
-          ) : content === null ? (
-            <>
-              <h1>{selected.title}</h1>
-              <p className="docs-lead">
-                This document could not be loaded from GitHub. Try refreshing,
-                or read it at the source.
-              </p>
-              <a
-                href={`${repositoryUrl}/blob/main/${selected.path}`}
-                className="primary-button"
-              >
-                Read on GitHub <ArrowUpRight size={16} />
-              </a>
-            </>
           ) : (
             <div className="reader-grid">
               <article>
@@ -241,7 +228,7 @@ export default async function DocsPage({ params }: PageProps) {
                   <h1 className="doc-title">{selected.title}</h1>
                 )}
                 <MarkdownContent
-                  content={content}
+                  tree={parsed.tree}
                   filePath={selected.path}
                   entries={index.entries}
                   revision={index.revision!}

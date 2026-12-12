@@ -34,15 +34,23 @@ All reference content comes from [`elias4044/schoolsoftplus`, branch `main`, dir
 - The sidebar collapses reference sections and expands the active topic. Search matches titles, descriptions, groups, paths, and HTTP methods. Breadcrumbs, adjacent-document links, and page contents help readers stay oriented.
 - GitHub Flavored Markdown supports tables, task lists, fenced code, and automatic links. Frontmatter is omitted from the rendered body. MDX is rendered as Markdown; JavaScript, JSX components, and raw HTML are not executed.
 - Relative Markdown links point to local document routes. Relative images and other files resolve against the same repository commit. Heading links have stable IDs with suffixes for duplicates.
-- The shared source snapshot revalidates after five minutes; rendered docs pages revalidate after one minute. These are request-driven background refreshes, so the first request after expiry can receive the prior version. No redeployment is needed for additions, edits, or removals.
-- "Check for updates" immediately expires the tagged source snapshot, reads the latest main commit, and invalidates every rendered docs page and the homepage. It refreshes the current reader without a full-page loading screen. The revision link identifies the exact source snapshot.
-- The same update action also invalidates the AI-readable index, full reference, and Markdown pages, keeping agent context aligned with the reader.
-- Published document pages are prerendered and served from Next.js's route cache. Newly added paths render on their first visit and then join the cache. Markdown fetched at an immutable commit stays cached; a new commit automatically uses a new content key.
-- Document links prefetch complete pages and use client navigation, including links inside Markdown. The current page remains visible until its replacement is ready, without a full-page loading flash.
-- Missing documentation shows an unpublished state. Network errors, rate limits, and incomplete GitHub responses show an unavailable state with recovery links.
+- The homepage, docs, raw Markdown, and both agent endpoints share the `schoolsoft-docs-snapshot` cache tag. On a documentation push, each URL regenerates on its next visit. New documents can render on demand without a redeploy.
+- The snapshot and routes have a 24-hour fallback. This is request-driven. A first visit after expiry can receive the previous version while the cache refreshes.
+- "Check for updates" reads the published revision via `HEAD /llms.txt` and refreshes the reader if it differs. Visitors cannot purge the cache.
+- Markdown bodies are cached by Git blob SHA across revisions. The complete reference is cached by commit and canonical origin. Bump the bundle cache version when changing its output format.
+- The reader reuses the parsed Markdown tree for headings and rendering. Navigation lists and in-document links skip automatic prefetch. Adjacent documents still prefetch.
+- A failed HTML regeneration throws so it cannot publish a long-lived error page. If GitHub is unavailable during an uncached build, retry the build after restoring access.
 - The previous `/docs/ssp-node`, `/docs/schoolsoft-api`, `/docs/ssp-routes`, and `/docs/auth-v2` URLs remain entry points until matching upstream documents exist. Other missing document paths show the not-found page when the index is available. Next.js streamed responses use HTTP 200 with `noindex` metadata for these pages.
 
 The source is public, so no token is required. For higher GitHub API limits, set an optional `GITHUB_TOKEN` in the server environment. It is never sent to the browser. Each upstream request has an eight-second timeout.
+
+## Activate event-driven updates
+
+1. Generate a random secret (for example, `openssl rand -hex 32`). Save it as the server-only production variable `DOCS_WEBHOOK_SECRET` in Vercel and deploy this version. Use a separate secret from `GITHUB_TOKEN`.
+2. In [schoolsoftplus webhook settings](https://github.com/elias4044/schoolsoftplus/settings/hooks), add an active webhook for **Just the push event**. Select `application/json`, enable SSL verification, use the same secret, and set the payload URL to `https://developer.ssp.elias4044.com/api/docs/webhook`.
+3. Check Recent Deliveries. A signed ping returns 204. A push to `main` touching `docs/` normally returns 200. After the next docs push, compare `X-Docs-Revision` on `/llms.txt` and `/llms-full.txt` with the published commit. Redeliver a failed push after fixing the configuration.
+
+The endpoint checks the HMAC-SHA256 signature on the original request body. Missing configuration returns 503 and invalid signatures return 401. Other branches, other repositories, ordinary non-docs pushes and already published revisions return 204. Force pushes and incomplete change lists trigger a conservative refresh. The next reader loads GitHub main, so an older delivery cannot roll back content. Without a webhook, the daily fallback still runs on demand.
 
 ## AI-readable documentation
 
@@ -60,7 +68,7 @@ Agent responses include an `X-Docs-Revision` header. Relative links inside docum
 - `lib/docs.ts`: GitHub loading, indexing, relative-link handling, and headings.
 - `lib/docs-metadata.ts`: README-derived guide order, endpoint methods, and contract labels.
 - `components/DocNavigation.tsx`: searchable, collapsible navigation with the active branch expanded.
-- `components/DocsUpdates.tsx` and `app/docs/actions.ts`: explicit source refresh and cache invalidation.
+- `components/DocsUpdates.tsx` and `app/api/docs/webhook/route.ts`: published revision check and signed cache invalidation.
 - `components/MarkdownContent.tsx`: safe Markdown rendering.
 - `components/DocSearch.tsx`: client-side document filtering.
 - `components/SourceTools.tsx`: copyable setup and repository metadata.

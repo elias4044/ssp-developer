@@ -15,6 +15,7 @@ export type DocsIndex = {
   status: "ready" | "empty" | "unavailable";
   entries: DocEntry[];
   revision?: string;
+  blobs?: Record<string, string>;
   checkedAt?: string;
 };
 export const sectionOrder = [

@@ -2,7 +2,6 @@
 import { useState, useTransition } from "react";
 import { RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { checkDocsUpdates } from "@/app/docs/actions";
 import { repositoryUrl } from "@/lib/docs-shared";
 
 export function DocsUpdates({
@@ -18,15 +17,15 @@ export function DocsUpdates({
   function checkUpdates() {
     startTransition(async () => {
       try {
-        const result = await checkDocsUpdates();
-        setMessage(
-          result.status === "unavailable"
-            ? "Could not check GitHub. Please try again."
-            : result.revision === revision
-              ? "You have the latest documentation."
-              : "Documentation updated from GitHub.",
-        );
-        if (result.status !== "unavailable") router.refresh();
+        const response = await fetch("/llms.txt", { method: "HEAD" });
+        const published = response.headers.get("X-Docs-Revision");
+        if (!response.ok || !published) throw new Error("Missing revision");
+        if (published === revision) {
+          setMessage("You have the latest published documentation.");
+        } else {
+          setMessage("A new revision is available. Refresh if it does not appear.");
+          router.refresh();
+        }
       } catch {
         setMessage("Could not check for updates. Please try again.");
       }

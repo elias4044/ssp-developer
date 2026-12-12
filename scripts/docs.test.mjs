@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -107,7 +108,7 @@ test("heading navigation ignores code, handles formatting, and disambiguates dup
   const content =
     "# Guide\n\n## **Auth** and [sessions](./auth.md)\n\n```md\n## Fake heading\n```\n\n## Repeat\n\n## Repeat\n\nSetext title\n------------\n";
   assert.deepEqual(
-    docs.getHeadings(content).map((heading) => heading.id),
+    docs.parseDocument(content).headings.map((heading) => heading.id),
     ["guide", "auth-and-sessions", "repeat", "repeat-1", "setext-title"],
   );
   assert.equal(
@@ -199,13 +200,38 @@ test("immutable document reads stay cached by commit while index checks expire",
   }
 });
 
+test("unchanged blobs reuse cached Markdown across commits and renames", async () => {
+  const values = new Map();
+  const cached = loadTypeScript(path.resolve("lib/docs.ts"), {
+    "next/cache": {
+      unstable_cache: (read, parts) => async () => {
+        const key = parts.join("/");
+        if (!values.has(key)) values.set(key, await read());
+        return values.get(key);
+      },
+    },
+  });
+  const originalFetch = global.fetch;
+  let reads = 0;
+  try {
+    global.fetch = async () => new Response(String(++reads));
+    const index = cached.createDocsIndex([{ ...tree[0], sha: "blob-a" }], "first");
+    assert.equal(index.blobs["docs/README.md"], "blob-a");
+    assert.equal(await cached.getDocContent("docs/README.md", "first", "blob-a"), "1");
+    assert.equal(await cached.getDocContent("docs/new.md", "second", "blob-a"), "1");
+    assert.equal(await cached.getDocContent("docs/new.md", "third", "blob-b"), "2");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
 test("published Markdown renders tables, code, local links, images, and matching anchors", () => {
   const { entries } = docs.createDocsIndex(tree, "commit");
   const content =
     "# Guide\n\n## **Auth** and [sessions](./auth.mdx)\n\n[Notes](./notes.md#examples)\n\n![Example](../assets/example.png)\n\n| Name | Value |\n| --- | --- |\n| Example | 42 |\n\n```js\nconst example = true;\n```\n\n## Repeat\n\n## Repeat\n";
   const html = renderToStaticMarkup(
     createElement(MarkdownContent, {
-      content,
+      tree: docs.parseDocument(content).tree,
       filePath: "docs/api/auth.mdx",
       entries,
       revision: "commit",
@@ -219,15 +245,14 @@ test("published Markdown renders tables, code, local links, images, and matching
     html,
     /src="https:\/\/raw.githubusercontent.com\/elias4044\/schoolsoftplus\/commit\/docs\/assets\/example.png"/,
   );
-  for (const heading of docs.getHeadings(content))
+  for (const heading of docs.parseDocument(content).headings)
     assert.ok(html.includes(`id="${heading.id}"`));
 });
 
 test("repository content cannot execute HTML, scripts, or unsafe links", () => {
   const html = renderToStaticMarkup(
     createElement(MarkdownContent, {
-      content:
-        "# Safe\n\n<script>alert('unsafe')</script>\n\n[Bad](javascript:alert%281%29)\n\n<img src=x onerror=alert(1)>",
+      tree: docs.parseDocument("# Safe\n\n<script>alert('unsafe')</script>\n\n[Bad](javascript:alert%281%29)\n\n<img src=x onerror=alert(1)>").tree,
       filePath: "docs/README.md",
       entries: [],
       revision: "commit",
@@ -337,31 +362,55 @@ test("a refreshed source snapshot includes added files, drops removed files, and
   }
 });
 
-test("checking for updates expires the shared snapshot and invalidates every cached docs route", async () => {
+test("only signed main documentation pushes expire the published snapshot", async () => {
   const calls = [];
-  const actions = loadTypeScript(path.resolve("app/docs/actions.ts"), {
-    "next/cache": {
-      updateTag: (tag) => calls.push(["tag", tag]),
-      revalidatePath: (...args) => calls.push(["path", ...args]),
-    },
+  const { POST } = loadTypeScript(path.resolve("app/api/docs/webhook/route.ts"), {
+    "next/cache": { revalidateTag: (...args) => calls.push(args) },
     "@/lib/docs": {
       docsCacheTag: "docs-test",
-      getDocsIndex: async () => ({
-        status: "ready",
-        entries: [],
-        revision: "new-revision",
-      }),
+      getDocsIndex: async () => ({ revision: "published" }),
     },
   });
-  const result = await actions.checkDocsUpdates();
-  assert.equal(result.revision, "new-revision");
-  assert.deepEqual(calls, [
-    ["tag", "docs-test"],
-    ["path", "/docs", "layout"],
-    ["path", "/llms.txt"],
-    ["path", "/llms-full.txt"],
-    ["path", "/"],
-  ]);
+  const previous = process.env.DOCS_WEBHOOK_SECRET;
+  const secret = "local test key";
+  const send = (values = {}, event = "push", key = secret) => {
+    const body = JSON.stringify({
+      repository: { full_name: "elias4044/schoolsoftplus" },
+      ref: "refs/heads/main",
+      after: "new",
+      commits: [{ added: [], modified: ["docs/guide.md"], removed: [] }],
+      ...values,
+    });
+    return POST(new Request("https://example.com/api/docs/webhook", {
+      method: "POST",
+      body,
+      headers: {
+        "x-github-event": event,
+        "x-hub-signature-256": "sha256=" + createHmac("sha256", key).update(body).digest("hex"),
+      },
+    }));
+  };
+  try {
+    delete process.env.DOCS_WEBHOOK_SECRET;
+    assert.equal((await send()).status, 503);
+    process.env.DOCS_WEBHOOK_SECRET = secret;
+    assert.equal((await send({}, "push", "wrong")).status, 401);
+    assert.equal((await send({}, "ping")).status, 204);
+    for (const change of [
+      { ref: "refs/heads/feature" }, { repository: { full_name: "someone/fork" } },
+      { deleted: true }, { after: "published" },
+      { commits: [{ added: [], modified: ["app/page.tsx"], removed: [] }] },
+    ]) assert.equal((await send(change)).status, 204);
+    assert.deepEqual(calls, []);
+    for (const change of [
+      {}, { commits: [{ added: [], modified: [], removed: ["docs/old.md"] }] },
+      { forced: true, commits: [] },
+    ]) assert.equal((await send(change)).status, 200);
+    assert.deepEqual(calls, Array(3).fill(["docs-test", { expire: 0 }]));
+  } finally {
+    if (previous === undefined) delete process.env.DOCS_WEBHOOK_SECRET;
+    else process.env.DOCS_WEBHOOK_SECRET = previous;
+  }
 });
 
 test("documentation home is a reading path, while reference catalogs are explicit destinations", () => {

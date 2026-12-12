@@ -198,7 +198,7 @@ export function DocSearch({
           <ul>
             {shown.map((entry) => (
               <li key={entry.path}>
-                <Link href={docHref(entry.slug)} prefetch={true}>
+                <Link href={docHref(entry.slug)} prefetch={false}>
                   <span className="doc-result-copy">
                     <span className="doc-result-meta">
                       {entry.section ?? "Guides"}

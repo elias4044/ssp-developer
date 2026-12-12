@@ -3,7 +3,7 @@ import { buildAgentDocument } from "@/lib/agent-docs";
 
 export const dynamic = "force-static";
 export const dynamicParams = true;
-export const revalidate = 60;
+export const revalidate = 86400;
 
 export async function generateStaticParams() {
   const index = await getDocsIndex();
@@ -26,7 +26,7 @@ export async function GET(
     (entry) => entry.slug === slug.join("/").replace(/\.mdx?$/i, ""),
   );
   if (!selected) return new Response("Document not found.", { status: 404 });
-  const content = await getDocContent(selected.path, index.revision);
+  const content = await getDocContent(selected.path, index.revision, index.blobs?.[selected.path]);
   if (content === null)
     return new Response("This document is temporarily unavailable.", {
       status: 503,

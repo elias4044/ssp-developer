@@ -23,7 +23,7 @@ export {
 const apiUrl = "https://api.github.com/repos/elias4044/schoolsoftplus";
 export const docsCacheTag = "schoolsoft-docs-snapshot";
 
-type TreeItem = { path: string; type: string };
+type TreeItem = { path: string; type: string; sha?: string };
 
 export function humanize(value: string) {
   return value
@@ -40,11 +40,13 @@ export function createDocsIndex(
   items: TreeItem[],
   revision: string,
 ): DocsIndex {
+  const blobs: Record<string, string> = {};
   const entries = items
     .filter(
       (item) => item.type === "blob" && /^docs\/.+\.(md|mdx)$/i.test(item.path),
     )
     .map((item) => {
+      if (item.sha) blobs[item.path] = item.sha;
       const slug = docSlug(item.path);
       const parts = slug.split("/");
       return {
@@ -59,10 +61,10 @@ export function createDocsIndex(
         /^(readme|index)$/i.test(entry.slug) ? -1 : 0;
       return priority(a) - priority(b) || a.path.localeCompare(b.path);
     });
-  return { status: entries.length ? "ready" : "empty", entries, revision };
+  return { status: entries.length ? "ready" : "empty", entries, revision, blobs };
 }
 
-function requestOptions(revalidate: number | false = 300) {
+function requestOptions(revalidate: number | false = 86400) {
   return {
     cache: revalidate === false ? ("force-cache" as const) : undefined,
     headers: {
@@ -110,7 +112,7 @@ async function loadDocsIndex(): Promise<DocsIndex> {
   const contents: Record<string, string> = {};
   await Promise.all(
     metadataEntries.map(async (entry) => {
-      const content = await getDocContent(entry.path, commit.sha);
+      const content = await getDocContent(entry.path, commit.sha, index.blobs?.[entry.path]);
       if (content === null)
         throw new Error(`Could not load documentation index ${entry.path}`);
       contents[entry.path] = content;
@@ -126,8 +128,8 @@ async function loadDocsIndex(): Promise<DocsIndex> {
 // Keep the existing Next.js cache model; the whole navigation snapshot refreshes together.
 const getCachedDocsIndex = unstable_cache(
   loadDocsIndex,
-  ["docs-navigation-v2"],
-  { revalidate: 300, tags: [docsCacheTag] },
+  ["docs-navigation-v4"],
+  { revalidate: 86400, tags: [docsCacheTag] },
 );
 
 export const getDocsIndex = cache(async (): Promise<DocsIndex> => {
@@ -142,16 +144,32 @@ export const getDocsIndex = cache(async (): Promise<DocsIndex> => {
   }
 });
 
+// Failed regenerations must not publish a day-long HTML error page.
+export async function requireDocsIndex() {
+  const index = await getDocsIndex();
+  if (index.status === "unavailable") throw new Error("Docs index unavailable");
+  return index;
+}
+
 export const getDocContent = cache(
-  async (filePath: string, revision: string): Promise<string | null> => {
+  async (
+    filePath: string,
+    revision: string,
+    blobSha?: string,
+  ): Promise<string | null> => {
     try {
       const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
-      const response = await fetch(
-        `https://raw.githubusercontent.com/elias4044/schoolsoftplus/${revision}/${encodedPath}`,
-        requestOptions(false),
-      );
-      if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
-      return await response.text();
+      const read = async () => {
+        const response = await fetch(
+          `https://raw.githubusercontent.com/elias4044/schoolsoftplus/${revision}/${encodedPath}`,
+          requestOptions(false),
+        );
+        if (!response.ok) throw new Error(`GitHub returned ${response.status}`);
+        return response.text();
+      };
+      // A Git blob identifies the exact bytes even after a rename or new commit.
+      if (!blobSha) return await read();
+      return await unstable_cache(read, ["docs-blob-v1", blobSha])();
     } catch (error) {
       console.error(
         "Documentation page could not be loaded:",
@@ -215,24 +233,28 @@ export function headingId(value: string) {
     .replace(/\s/g, "-");
 }
 
-export function getHeadings(content: string) {
+const parser = unified().use(remarkParse).use(remarkGfm).freeze();
+
+export function parseDocument(content: string) {
   const headings: { title: string; id: string; level: number }[] = [];
   const counts = new Map<string, number>();
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(content);
+  const tree = parser.parse(content);
   for (const node of tree.children) {
     if (node.type !== "heading") continue;
     const title = node.children.map(markdownText).join("");
     const base = headingId(title);
     const count = counts.get(base) ?? 0;
     counts.set(base, count + 1);
+    const id = count ? `${base}-${count}` : base;
+    node.data = { ...node.data, hProperties: { id } };
     if (node.depth <= 3)
       headings.push({
         title,
-        id: count ? `${base}-${count}` : base,
+        id,
         level: node.depth,
       });
   }
-  return headings;
+  return { tree, headings };
 }
 
 export function markdownText(node: PhrasingContent): string {

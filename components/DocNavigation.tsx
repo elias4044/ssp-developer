@@ -86,7 +86,7 @@ export function DocNavigation({
           .map((entry) => (
             <Link
               href={docHref(entry.slug)}
-              prefetch={true}
+              prefetch={false}
               key={entry.slug}
               aria-current={entry.slug === selectedSlug ? "page" : undefined}
             >

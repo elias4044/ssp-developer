@@ -2,7 +2,7 @@ import { getDocsIndex } from "@/lib/docs";
 import { buildAgentIndex } from "@/lib/agent-docs";
 
 export const dynamic = "force-static";
-export const revalidate = 60;
+export const revalidate = 86400;
 
 export async function GET() {
   const index = await getDocsIndex();
